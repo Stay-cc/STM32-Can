@@ -1,0 +1,30 @@
+# === Object files ===
+*.o
+*.obj
+*.elf
+*.crf
+*.d
+
+# === Linker output ===
+*.map
+*.lnp
+*.sct
+*.dep
+*.axf
+*.hex
+*.lst
+*.htm
+*.build_log.htm
+
+# === Keil MDK-ARM build output / generated ===
+MDK-ARM/CanProject/
+MDK-ARM/RTE/
+MDK-ARM/DebugConfig/
+*.uvguix.*
+
+# === Editor / OS ===
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
