@@ -20,7 +20,19 @@
 MDK-ARM/CanProject/
 MDK-ARM/RTE/
 MDK-ARM/DebugConfig/
+MDK-ARM/*.uvguix.*
+MDK-ARM/*.uvoptx
+MDK-ARM/Objects/
+MDK-ARM/Listings/
 *.uvguix.*
+*.uvoptx
+*.scvd
+
+# === Keil 启动文件（可选，一般保留；如为模板可忽略） ===
+# MDK-ARM/startup_stm32f103xb.s
+
+# === STM32CubeMX 生成缓存 ===
+.mxproject
 
 # === Editor / OS ===
 .vscode/
@@ -28,3 +40,4 @@ MDK-ARM/DebugConfig/
 *.swp
 Thumbs.db
 Desktop.ini
+.DS_Store
