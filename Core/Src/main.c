@@ -28,6 +28,7 @@
 #include "mpu6500.h"
 #include "can_drv.h"
 #include "app_tasks.h"
+#include "self_test.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -139,30 +140,12 @@ int main(void)
       printf("MPU 初始化失败!\r\n");
   }
 
-  /* WHO_AM_I 自检 */
-  uint8_t whoami = MPU_ReadWhoAmI();
   printf("\r\n===== IMU + CAN Node =====\r\n");
-  printf("MPU WHO_AM_I = 0x%02X ", whoami);
-  if (whoami == MPU_WHO_AM_I_6500 || whoami == MPU_WHO_AM_I_6050)
-  {
-      printf("(OK, I2C 通信正常)\r\n");
-  }
-  else
-  {
-      printf("(FAIL! 检查接线 SCL->PB10 SDA->PB11)\r\n");
-  }
-  printf("开始读取 6 轴数据...\r\n\r\n");
 
-  /* 配置 CAN 过滤器 + 切回环模式 + 启动 + 自测 */
-  printf("===== CAN Loopback Test =====\r\n");
-  if (CAN_ConfigLoopback() != 0)
-  {
-      printf("CAN 配置失败!\r\n");
-  }
-  else
-  {
-      CAN_LoopbackTest();
-  }
+  /* 上电自检：MPU + CAN 一次检测完 */
+  uint8_t selftest = SystemSelfCheck();
+  SelfCheck_PrintResult(selftest);
+  printf("开始读取 6 轴数据...\r\n\r\n");
 
   /* USER CODE END 2 */
 
@@ -188,7 +171,7 @@ int main(void)
 
   /* Create the thread(s) */
   /* creation of defaultTask */
-  defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
+  // defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* 创建三个任务 */
