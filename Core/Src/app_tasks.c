@@ -15,6 +15,7 @@
 
 /* 外部资源（main.c 中定义） */
 extern osMessageQueueId_t imuQueueHandle;
+extern IWDG_HandleTypeDef hiwdg;
 
 /* ==================== 错误统计（供上电自检/监控使用） ==================== */
 /* 注意：ErrorStat_t 已在 app_tasks.h 中定义，此处不再重复 typedef */
@@ -113,7 +114,7 @@ void TaskCAN(void *argument)
     }
 }
 
-/* ---------- 任务3：LED 心跳任务 ---------- */
+/* ---------- 任务3：LED 心跳任务（兼喂看门狗） ---------- */
 void TaskLED(void *argument)
 {
     static uint32_t tick = 0;
@@ -121,6 +122,10 @@ void TaskLED(void *argument)
     for (;;)
     {
         HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
+
+        /* 喂狗：只要心跳任务还在跑，就重置看门狗倒计时。
+         * 超时 819ms > 喂狗间隔 500ms，安全。 */
+        HAL_IWDG_Refresh(&hiwdg);
 
         /* 每 10 秒打印一次错误统计（健康监控） */
         if (++tick % 20 == 0)   /* 500ms * 20 = 10s */
