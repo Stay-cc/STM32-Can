@@ -515,6 +515,21 @@
                 </FileArmAds>
               </FileOption>
             </File>
+            <File>
+              <FileName>app_tasks.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\app_tasks.c</FilePath>
+            </File>
+            <File>
+              <FileName>can_drv.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\can_drv.c</FilePath>
+            </File>
+            <File>
+              <FileName>mpu6500.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\mpu6500.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

@@ -24,6 +24,10 @@
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
 #include <string.h>
+#include "app_config.h"
+#include "mpu6500.h"
+#include "can_drv.h"
+#include "app_tasks.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -76,196 +80,17 @@ static void MX_CAN_Init(void);
 void StartDefaultTask(void *argument);
 
 /* USER CODE BEGIN PFP */
-void TaskIMU(void *argument);      /* 采集任务函数 */
-void TaskCAN(void *argument);      /* CAN 发送任务函数 */
-void TaskLED(void *argument);      /* LED 心跳任务函数 */
+/* 任务函数声明已移至 app_tasks.h */
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-/* ---------- printf 重定向到 USART1（调试打印的命根子） ---------- */
+/* ---------- printf 重定向到 USART1 ---------- */
 int fputc(int ch, FILE *f)
 {
     HAL_UART_Transmit(&huart1, (uint8_t *)&ch, 1, 0xFFFF);
     return ch;
-}
-
-/* ---------- MPU6050 相关定义 ---------- */
-#define MPU6050_ADDR      (0x68 << 1)   /* 7位地址0x68，左移1位成8位写地址 */
-#define MPU6050_WHO_AM_I  0x75          /* 器件ID寄存器 */
-#define MPU6050_ACCEL_XOUT_H 0x3B       /* 加速度起始寄存器（连续14字节） */
-#define MPU6050_PWR_MGMT_1   0x6B       /* 电源管理寄存器 */
-#define MPU6050_PWR_MGMT_2   0x6C
-
-/* 原始数据缓存（6轴：加速度3轴 + 角速度3轴，各2字节） */
-static int16_t accel[3];
-static int16_t gyro[3];
-
-/* I2C 读 MPU6050 单个寄存器 */
-static uint8_t MPU6050_ReadReg(uint8_t reg)
-{
-    uint8_t val = 0;
-    HAL_I2C_Mem_Read(&hi2c2, MPU6050_ADDR, reg, I2C_MEMADD_SIZE_8BIT, &val, 1, 100);
-    return val;
-}
-
-/* I2C 写 MPU6050 单个寄存器 */
-static void MPU6050_WriteReg(uint8_t reg, uint8_t val)
-{
-    HAL_I2C_Mem_Write(&hi2c2, MPU6050_ADDR, reg, I2C_MEMADD_SIZE_8BIT, &val, 1, 100);
-}
-
-/* 初始化 MPU6050：唤醒 + 设置量程 */
-static void MPU6050_Init(void)
-{
-    MPU6050_WriteReg(MPU6050_PWR_MGMT_1, 0x00);  /* 退出休眠，唤醒 */
-    HAL_Delay(100);
-    MPU6050_WriteReg(MPU6050_PWR_MGMT_2, 0x00);  /* 打开所有传感器 */
-    HAL_Delay(100);
-}
-
-/* 读取 6 轴原始数据 */
-static void MPU6050_ReadAll(void)
-{
-    uint8_t buf[14];
-    HAL_I2C_Mem_Read(&hi2c2, MPU6050_ADDR, MPU6050_ACCEL_XOUT_H,
-                     I2C_MEMADD_SIZE_8BIT, buf, 14, 100);
-
-    /* 高位在前，低位在后 */
-    accel[0] = (int16_t)((buf[0] << 8) | buf[1]);   /* AX */
-    accel[1] = (int16_t)((buf[2] << 8) | buf[3]);   /* AY */
-    accel[2] = (int16_t)((buf[4] << 8) | buf[5]);   /* AZ */
-    gyro[0]  = (int16_t)((buf[8]  << 8) | buf[9]);  /* GX */
-    gyro[1]  = (int16_t)((buf[10] << 8) | buf[11]); /* GY */
-    gyro[2]  = (int16_t)((buf[12] << 8) | buf[13]); /* GZ */
-}
-
-/* ---------- CAN 过滤器 + 回环模式配置 ---------- */
-static void CAN_Config_Filter_Loopback(void)
-{
-    CAN_FilterTypeDef sFilterConfig;
-
-    /* 过滤器：不过滤任何 ID，全收（方便测试） */
-    sFilterConfig.FilterBank = 0;
-    sFilterConfig.FilterMode = CAN_FILTERMODE_IDMASK;
-    sFilterConfig.FilterScale = CAN_FILTERSCALE_32BIT;
-    sFilterConfig.FilterIdHigh = 0x0000;
-    sFilterConfig.FilterIdLow = 0x0000;
-    sFilterConfig.FilterMaskIdHigh = 0x0000;
-    sFilterConfig.FilterMaskIdLow = 0x0000;
-    sFilterConfig.FilterFIFOAssignment = CAN_RX_FIFO0;
-    sFilterConfig.FilterActivation = ENABLE;
-    sFilterConfig.SlaveStartFilterBank = 14;
-
-    if (HAL_CAN_ConfigFilter(&hcan, &sFilterConfig) != HAL_OK)
-    {
-        Error_Handler();
-    }
-
-    /* 关键：把 CAN 切到「回环模式」，自己发自己收，不需要外部总线 */
-    hcan.Init.Mode = CAN_MODE_LOOPBACK;
-    if (HAL_CAN_Init(&hcan) != HAL_OK)
-    {
-        Error_Handler();
-    }
-
-    /* 启动 CAN */
-    if (HAL_CAN_Start(&hcan) != HAL_OK)
-    {
-        Error_Handler();
-    }
-}
-
-/* ---------- 把 MPU 数据打包成 CAN 帧并发送 ---------- */
-/* 协议：ID=0x100，8字节 = AX(2) AY(2) AZ(2) GX(2)，高字节在前 */
-
-/* 消息队列的数据结构：装一帧 6 轴数据 */
-typedef struct {
-    int16_t accel[3];
-    int16_t gyro[3];
-} IMU_Data_t;
-
-/* 打包一帧 IMU 数据成 8 字节 CAN 数据（3轴加速度 + 1轴角速度） */
-static void PackIMUtoCAN(const IMU_Data_t *imu, uint8_t *data)
-{
-    data[0] = (uint8_t)((imu->accel[0] >> 8) & 0xFF);  /* AX 高字节 */
-    data[1] = (uint8_t)(imu->accel[0] & 0xFF);         /* AX 低字节 */
-    data[2] = (uint8_t)((imu->accel[1] >> 8) & 0xFF);  /* AY 高字节 */
-    data[3] = (uint8_t)(imu->accel[1] & 0xFF);         /* AY 低字节 */
-    data[4] = (uint8_t)((imu->accel[2] >> 8) & 0xFF);  /* AZ 高字节 */
-    data[5] = (uint8_t)(imu->accel[2] & 0xFF);         /* AZ 低字节 */
-    data[6] = (uint8_t)((imu->gyro[0] >> 8) & 0xFF);   /* GX 高字节 */
-    data[7] = (uint8_t)(imu->gyro[0] & 0xFF);          /* GX 低字节 */
-}
-
-/* 发送一帧 CAN 数据 */
-static void CAN_SendFrame(uint16_t stdId, uint8_t *data, uint8_t len)
-{
-    CAN_TxHeaderTypeDef TxHeader;
-    uint32_t TxMailbox;
-
-    TxHeader.StdId = stdId;
-    TxHeader.ExtId = 0;
-    TxHeader.IDE = CAN_ID_STD;
-    TxHeader.RTR = CAN_RTR_DATA;
-    TxHeader.DLC = len;
-    TxHeader.TransmitGlobalTime = DISABLE;
-
-    HAL_CAN_AddTxMessage(&hcan, &TxHeader, data, &TxMailbox);
-}
-
-/* ---------- CAN 回环测试：发一帧，收回来对比 ---------- */
-static void CAN_Loopback_Test(void)
-{
-    CAN_TxHeaderTypeDef TxHeader;
-    CAN_RxHeaderTypeDef RxHeader;
-    uint8_t txData[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
-    uint8_t rxData[8] = {0};
-    uint32_t TxMailbox;
-
-    /* 组装发送帧：标准帧 ID=0x123，数据长度 8 字节 */
-    TxHeader.StdId = 0x123;
-    TxHeader.ExtId = 0;
-    TxHeader.IDE = CAN_ID_STD;
-    TxHeader.RTR = CAN_RTR_DATA;
-    TxHeader.DLC = 8;
-    TxHeader.TransmitGlobalTime = DISABLE;
-
-    /* 发送 */
-    if (HAL_CAN_AddTxMessage(&hcan, &TxHeader, txData, &TxMailbox) != HAL_OK)
-    {
-        printf("CAN 发送失败!\r\n");
-        return;
-    }
-
-    /* 等待接收（回环模式下，发出去的会自己收回来） */
-    HAL_Delay(10);
-
-    if (HAL_CAN_GetRxMessage(&hcan, CAN_RX_FIFO0, &RxHeader, rxData) != HAL_OK)
-    {
-        printf("CAN 接收失败! (FIFO 空)\r\n");
-        return;
-    }
-
-    /* 对比收发数据是否一致 */
-    printf("回环测试: 发送 ID=0x%03X, 收到 ID=0x%03X\r\n",
-           (unsigned int)TxHeader.StdId, (unsigned int)RxHeader.StdId);
-    printf("发送数据: %02X %02X %02X %02X %02X %02X %02X %02X\r\n",
-           txData[0], txData[1], txData[2], txData[3],
-           txData[4], txData[5], txData[6], txData[7]);
-    printf("接收数据: %02X %02X %02X %02X %02X %02X %02X %02X\r\n",
-           rxData[0], rxData[1], rxData[2], rxData[3],
-           rxData[4], rxData[5], rxData[6], rxData[7]);
-
-    if (memcmp(txData, rxData, 8) == 0 && TxHeader.StdId == RxHeader.StdId)
-    {
-        printf(">>> Loopback OK! CAN 配置和收发都正常 <<<\r\n");
-    }
-    else
-    {
-        printf(">>> Loopback FAIL! 收发数据不一致 <<<\r\n");
-    }
 }
 
 /* USER CODE END 0 */
@@ -304,14 +129,17 @@ int main(void)
   MX_CAN_Init();
   /* USER CODE BEGIN 2 */
 
-  /* 初始化 MPU6050 */
-  MPU6050_Init();
+  /* 初始化 MPU */
+  if (MPU_Init() != 0)
+  {
+      printf("MPU 初始化失败!\r\n");
+  }
 
-  /* WHO_AM_I 自检：MPU6050 读回 0x68，MPU6500 读回 0x70 */
-  uint8_t whoami = MPU6050_ReadReg(MPU6050_WHO_AM_I);
+  /* WHO_AM_I 自检 */
+  uint8_t whoami = MPU_ReadWhoAmI();
   printf("\r\n===== IMU + CAN Node =====\r\n");
   printf("MPU WHO_AM_I = 0x%02X ", whoami);
-  if (whoami == 0x68 || whoami == 0x70)
+  if (whoami == MPU_WHO_AM_I_6500 || whoami == MPU_WHO_AM_I_6050)
   {
       printf("(OK, I2C 通信正常)\r\n");
   }
@@ -321,12 +149,16 @@ int main(void)
   }
   printf("开始读取 6 轴数据...\r\n\r\n");
 
-  /* 配置 CAN 过滤器 + 切回环模式 + 启动 */
+  /* 配置 CAN 过滤器 + 切回环模式 + 启动 + 自测 */
   printf("===== CAN Loopback Test =====\r\n");
-  CAN_Config_Filter_Loopback();
-
-  /* 执行一次回环测试 */
-  CAN_Loopback_Test();
+  if (CAN_ConfigLoopback() != 0)
+  {
+      printf("CAN 配置失败!\r\n");
+  }
+  else
+  {
+      CAN_LoopbackTest();
+  }
 
   /* USER CODE END 2 */
 
@@ -352,7 +184,7 @@ int main(void)
 
   /* Create the thread(s) */
   /* creation of defaultTask */
-  // defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
+  defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* 创建三个任务 */
@@ -559,65 +391,7 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-
-/* ---------- 任务1：采集任务（读 MPU6500 -> 塞进队列） ---------- */
-void TaskIMU(void *argument)
-{
-    IMU_Data_t imuData;
-
-    for (;;)
-    {
-        /* 读 6 轴数据 */
-        MPU6050_ReadAll();
-        imuData.accel[0] = accel[0];
-        imuData.accel[1] = accel[1];
-        imuData.accel[2] = accel[2];
-        imuData.gyro[0]  = gyro[0];
-        imuData.gyro[1]  = gyro[1];
-        imuData.gyro[2]  = gyro[2];
-
-        /* 打印原始数据（调试用） */
-        printf("AX=%6d AY=%6d AZ=%6d | GX=%6d GY=%6d GZ=%6d\r\n",
-               accel[0], accel[1], accel[2], gyro[0], gyro[1], gyro[2]);
-
-        /* 塞进消息队列（非阻塞） */
-        osMessageQueuePut(imuQueueHandle, &imuData, 0, 0);
-
-        /* 20ms 采集一次，即 50Hz */
-        osDelay(20);
-    }
-}
-
-/* ---------- 任务2：CAN 发送任务（从队列取数据 -> 发 CAN 帧） ---------- */
-void TaskCAN(void *argument)
-{
-    IMU_Data_t imuData;
-    uint8_t canData[8];
-
-    for (;;)
-    {
-        /* 阻塞等待队列里有数据（最多等 100ms） */
-        if (osMessageQueueGet(imuQueueHandle, &imuData, NULL, 100) == osOK)
-        {
-            /* 打包成 8 字节 CAN 数据 */
-            PackIMUtoCAN(&imuData, canData);
-
-            /* 发送 CAN 帧，ID=0x100 */
-            CAN_SendFrame(0x100, canData, 8);
-        }
-    }
-}
-
-/* ---------- 任务3：LED 心跳任务（证明系统活着） ---------- */
-void TaskLED(void *argument)
-{
-    for (;;)
-    {
-        HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
-        osDelay(500);  /* 0.5 秒翻转一次 */
-    }
-}
-
+/* 任务函数实现已移至 app_tasks.c，此处留空 */
 /* USER CODE END 4 */
 
 /* USER CODE BEGIN Header_StartDefaultTask */
